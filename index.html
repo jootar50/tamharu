@@ -240,12 +240,13 @@ CH.forEach(c=>{if(AV[c.id])IMG[c.id]=true});IMG.eco=true;
 /* ================= Anfitrião ================= */
 function newH(){return{phase:'lobby',fast:false,players:[],turn:0,stage:'roll',roll:null,natural:0,raw:0,sphere:false,ecoOpen:false,ecoGone:false,loops:0,theme:'kirya',themeSel:'random',swapFor:null,swapExtra:false,ecoPick:null,ecoId:null,movable:[],targets:[],tkind:null,log:[],winner:null,seq:0,rid:0}}
 function log(m){H.log.push(m);if(H.log.length>6)H.log.shift()}
-function pub(){return{rid:H.rid||0,code,phase:H.phase,fast:!!H.fast,players:H.players.map(p=>({id:p.id,name:p.name,char:p.char,seat:p.seat,connected:p.connected,skip:!!p.skip,snare:!!p.snare,ecoUsed:p.ecoUsed||[],x2:!!p.x2,shield:!!p.shield,powerUsed:!!p.powerUsed,pieces:p.pieces})),
+function pub(){return{rid:H.rid||0,code,phase:H.phase,fast:!!H.fast,players:H.players.map(p=>({id:p.id,name:p.name,char:p.char,seat:p.seat,connected:p.connected,skip:!!p.skip,snare:!!p.snare,ecoUsed:p.ecoUsed||[],x2:!!p.x2,shield:!!p.shield,powerUsed:!!p.powerUsed,pieces:p.pieces,bot:!!p.bot})),
+  solo:!!H.solo,total:H.total||0,
   turn:H.players[H.turn]?H.players[H.turn].id:null,stage:H.stage,roll:H.roll,raw:H.raw,ecoOpen:!!H.ecoOpen,loops:H.loops||0,theme:H.theme||'kirya',themeSel:H.themeSel||'random',swapFor:H.swapFor,swapOpts:H.stage==='swap'?swapOpts():[],movable:H.movable,targets:H.targets,tkind:H.tkind,log:H.log,winner:H.winner,seq:H.seq}}
 function hostBroadcast(){
-  H.seq++;lsSet('ld_host',JSON.stringify({code,H}));
+  H.seq++;if(!H.solo)lsSet('ld_host',JSON.stringify({code,H}));
   const s=pub();for(const id in conns){try{conns[id].send({t:'state',s})}catch(e){}}
-  setState(s);
+  setState(s);botSchedule();
 }
 function freeChar(pref){const used=H.players.map(p=>p.char);if(CH.some(c=>c.id===pref)&&!used.includes(pref))return pref;return CH.map(c=>c.id).find(c=>!used.includes(c))}
 function captureAt(p,step){
@@ -340,6 +341,70 @@ function doMove(i){
     H.swapFor=p.id;H.swapExtra=extra;H.stage='swap';H.movable=[];H.targets=[];H.tkind=null;hostBroadcast();return}
   nextTurn(extra);hostBroadcast();
 }
+
+/* ================= IA (bots) — rodam no anfitrião ================= */
+let botSq=-1;
+function progOf(q){return q.pieces.reduce((a,x)=>a+(x>=0?x+1:0),0)}
+function threat(p,c){for(const q of H.players){if(q===p)continue;for(const es of q.pieces){if(es>=0&&es<=LAST_TRACK){const d=(c-cellOf(q.seat,es)+NT)%NT;if(d>=1&&d<=6&&es+d<=LAST_TRACK)return true}}}return false}
+function anyThreat(p){return p.pieces.some(s=>s>=0&&s<=LAST_TRACK&&!isSafe(cellOf(p.seat,s))&&threat(p,cellOf(p.seat,s)))}
+function knockBest(p){let b=-1;for(const q of H.players){if(q===p||q.shield)continue;q.pieces.forEach(s=>{if(s>=1&&s<=LAST_TRACK&&!isSafe(cellOf(q.seat,s)))b=Math.max(b,s)})}return b}
+function botScore(p,i){
+  const s=p.pieces[i],ns=s===-1?0:s+H.roll;let sc=ns*2+Math.random()*6;
+  if(ns===GOAL)return 2000+Math.random();
+  if(s===-1)sc+=300;
+  if(ns>LAST_TRACK)sc+=180;
+  else{const c=cellOf(p.seat,ns),t=cellType(c);
+    if(!isSafe(c))for(const q of H.players){if(q===p||q.shield)continue;q.pieces.forEach(es=>{if(es>=0&&es<=LAST_TRACK&&cellOf(q.seat,es)===c)sc+=500+es*3})}
+    if(t==='vortex')sc+=160;else if(t==='solhari')sc+=220;else if(t==='war')sc-=200;else if(t==='aeshma')sc-=260;else if(t==='guard'||t==='start')sc+=60;
+    if(!isSafe(c)&&threat(p,c))sc-=130}
+  if(s>=0&&s<=LAST_TRACK&&!isSafe(cellOf(p.seat,s))&&threat(p,cellOf(p.seat,s)))sc+=110;
+  return sc}
+function botPre(p){
+  const pw=CH_BY[p.char].pw,k=pw.k;if(p.powerUsed||POWERS[k].when!=='pre')return false;
+  const base=p.pieces.filter(x=>x===-1).length,on=p.pieces.filter(x=>x>=0&&x<GOAL).length,r=Math.random();
+  const rivals=H.players.some(q=>q!==p&&q.connected);
+  if(k==='launch'&&base>0&&(on===0||r<.4)){usePower(p);return true}
+  if(k==='shield'&&on>0&&anyThreat(p)){usePower(p);return true}
+  if(k==='skip'&&rivals&&r<.5){usePower(p);return true}
+  if(k==='snare'&&rivals&&r<.6){usePower(p);return true}
+  if(k==='knock'){const b=knockBest(p);if(b>=0&&(b>=10||r<.25)){usePower(p);return true}}
+  return false}
+function botPost(p){
+  if(!hasPostPower(p))return false;
+  const r=Math.random();
+  if(!H.movable.length||H.roll<=2&&r<.85||H.roll<=3&&r<.4){usePower(p);return true}
+  return false}
+function botStep(p){
+  const st=H.stage;
+  if(st==='roll'){
+    if(!p._pre){p._pre=true;if(botPre(p))return}
+    p._pre=false;p._post=false;hostHandle(p.id,{t:'roll'},null);return}
+  if(st==='target'){
+    let best=null,bv=-1;
+    for(const t of H.targets){const q=H.players.find(x=>x.id===t.pid);const v=H.tkind==='player'?progOf(q):q.pieces[t.piece];if(v>bv){bv=v;best=t}}
+    if(best)hostHandle(p.id,{t:'target',pid:best.pid,piece:best.piece},null);else hostHandle(p.id,{t:'cancel'},null);return}
+  if(st==='move'){
+    if(!p._post){p._post=true;if(botPost(p))return}
+    if(!H.movable.length){hostHandle(p.id,{t:'pass'},null);return}
+    let bi=H.movable[0],bs=-1e9;for(const i of H.movable){const v=botScore(p,i);if(v>bs){bs=v;bi=i}}
+    hostHandle(p.id,{t:'move',piece:bi},null);return}
+  if(st==='swap'){
+    let nc=null;const o=swapOpts().filter(id=>id!=='eco'&&id!==p.char);
+    if(p.powerUsed&&o.length)nc=o[Math.floor(Math.random()*o.length)];
+    hostHandle(p.id,{t:'swap',char:nc},null)}
+}
+function botSchedule(){
+  if(!H||H.phase!=='play'||H.stage==='wait')return;
+  const a=H.stage==='swap'?H.players.find(q=>q.id===H.swapFor):H.players[H.turn];
+  if(!a||!a.bot||botSq===H.seq)return;
+  botSq=H.seq;const sq=H.seq;
+  setTimeout(()=>{if(!H||H.seq!==sq||H.phase!=='play')return;
+    try{botStep(a)}catch(e){console.error(e);log('IA travou; vez pulada');nextTurn(false);hostBroadcast()}},H.stage==='roll'?1100:1250)}
+function startSolo(){
+  if(peer){try{peer.destroy()}catch(e){}}peer=null;conns={};hostConn=null;wantConn=false;errBanner='';msgBanner='';
+  code='SOLO';isHost=true;H=newH();H.solo=true;H.total=4;
+  H.players.push({id:me.id,name:me.name,char:freeChar(me.char),seat:null,connected:true,skip:false,shield:false,powerUsed:false,pieces:[-1,-1,-1]});
+  screen='game';playRoot=null;hostBroadcast()}
 function hostHandle(pid,m,conn){
   if(!H||!m||typeof m!=='object')return;
   const pl=H.players.find(p=>p.id===pid);
@@ -360,7 +425,14 @@ function hostHandle(pid,m,conn){
     if(CH.some(c=>c.id===m.char)&&!H.players.some(p=>p.char===m.char&&p!==pl)){pl.char=m.char;hostBroadcast()}return}
   if(m.t==='theme'&&pid===hid&&H.phase==='lobby'){H.themeSel=(m.v==='random'||THEMES[m.v])?m.v:'random';hostBroadcast();return}
   if(m.t==='fast'&&pid===hid&&H.phase==='lobby'){H.fast=!!m.v;hostBroadcast();return}
-  if(m.t==='start'&&pid===hid&&H.phase==='lobby'&&H.players.length>=2){
+  if(m.t==='total'&&pid===hid&&H.phase==='lobby'){const v=Number(m.v);H.total=(v>=2&&v<=6)?v:0;hostBroadcast();return}
+  if(m.t==='start'&&pid===hid&&H.phase==='lobby'){
+    H.players=H.players.filter(p=>!p.bot);
+    const need=Math.max(0,Math.min(6,H.total||0)-H.players.length);
+    for(let i=0;i<need;i++){const pool=CH.map(c=>c.id).filter(id=>!H.players.some(q=>q.char===id));if(!pool.length)break;
+      const ch=pool[Math.floor(Math.random()*pool.length)];
+      H.players.push({id:'bot'+i+'-'+ch,name:'🤖 '+CH_BY[ch].n,char:ch,bot:true,seat:null,connected:true,skip:false,shield:false,powerUsed:false,pieces:[-1,-1,-1]})}
+    if(H.players.length<2){H.players=H.players.filter(p=>!p.bot);hostBroadcast();return}
     const seats=SEATS_BY_N[H.players.length];
     H.players.forEach((p,i)=>{p.seat=seats[i];p.pieces=H.fast?[0,-1,-1]:[-1,-1,-1];p.skip=false;p.snare=false;p.last=0;p.ecoUsed=[];p.x2=false;p.freeze=false;p.baseChar=p.char;p.shield=false;p.powerUsed=false});
     H.ecoOpen=false;H.ecoGone=false;H.loops=0;H.swapFor=null;
@@ -388,7 +460,7 @@ function hostHandle(pid,m,conn){
     else{const k=t.piece;q.pieces[k]=pw.v==='home'?-1:Math.max(0,q.pieces[k]-pw.v);log('💥 '+cur.name+' usou '+pw.n+' em '+q.name+(pw.v==='home'?': peão volta à base':': peão volta '+pw.v+' casas'))}
     if(cur.char==='eco')(cur.ecoUsed=cur.ecoUsed||[]).push(H.ecoId);else cur.powerUsed=true;H.ecoPick=null;H.stage='roll';H.targets=[];H.tkind=null;hostBroadcast();return}
 }
-hostHandle.again=function(){H.phase='lobby';H.winner=null;H.log=[];H.stage='roll';H.roll=null;H.movable=[];H.targets=[];H.tkind=null;H.ecoOpen=false;H.ecoGone=false;H.loops=0;H.swapFor=null;H.players.forEach(p=>{if(p.baseChar&&CH_BY[p.baseChar]&&p.baseChar!=='eco')p.char=p.baseChar;p.x2=false;p.freeze=false;p.seat=null;p.pieces=[-1,-1,-1];p.skip=false;p.snare=false;p.last=0;p.ecoUsed=[];p.shield=false;p.powerUsed=false});hostBroadcast()};
+hostHandle.again=function(){H.players=H.players.filter(p=>!p.bot);H.phase='lobby';H.winner=null;H.log=[];H.stage='roll';H.roll=null;H.movable=[];H.targets=[];H.tkind=null;H.ecoOpen=false;H.ecoGone=false;H.loops=0;H.swapFor=null;H.players.forEach(p=>{if(p.baseChar&&CH_BY[p.baseChar]&&p.baseChar!=='eco')p.char=p.baseChar;p.x2=false;p.freeze=false;p.seat=null;p.pieces=[-1,-1,-1];p.skip=false;p.snare=false;p.last=0;p.ecoUsed=[];p.shield=false;p.powerUsed=false});hostBroadcast()};
 function act(m){
   if(isHost){if(m.t==='again'&&H&&H.phase==='final'){hostHandle.again();return}hostHandle(me.id,m,null)}
   else if(hostConn&&hostConn.open)hostConn.send(m);
@@ -582,10 +654,11 @@ function homeScreen(){
   const codeIn=el('input',{placeholder:'CÓDIGO',maxlength:'4',value:joinCode,style:'text-transform:uppercase;text-align:center;letter-spacing:6px;font-weight:800',oninput:e=>{joinCode=e.target.value.toUpperCase();e.target.value=joinCode}});
   const needName=()=>{if(!me.name.trim()){errBanner='Digite seu nome primeiro.';render();return false}me.name=me.name.trim();lsSet('ld_name',me.name);return true};
   let ses=null,hs=null;try{ses=JSON.parse(lsGet('ld_session')||'null')}catch(e){}try{hs=JSON.parse(lsGet('ld_host')||'null')}catch(e){}
-  return el('div',{},el('h1',{},GAME_NAME),el('p',{class:'sub'},'DE 2 A 6 JOGADORES · CADA UM NO SEU CELULAR'),
+  return el('div',{},el('h1',{},GAME_NAME),el('p',{class:'sub'},'DE 1 A 6 JOGADORES · COM AMIGOS OU CONTRA A IA'),
     msgBanner&&el('div',{class:'banner'},msgBanner),errBanner&&el('div',{class:'banner err'},errBanner),
     el('div',{class:'card'},el('div',{class:'small'},'Seu nome'),nameIn),
-    el('button',{class:'btn',onclick:()=>{if(needName()){errBanner='';setupHostPeer(genCode(),false)}}},'Criar sala'),
+    el('button',{class:'btn ok',onclick:()=>{if(needName()){errBanner='';startSolo()}}},'🤖 Jogar sozinho contra a IA'),
+    el('button',{class:'btn',onclick:()=>{if(needName()){errBanner='';setupHostPeer(genCode(),false)}}},'Criar sala (jogar com amigos)'),
     el('div',{class:'card'},el('div',{class:'small'},'Entrar numa sala'),codeIn,
       el('button',{class:'btn alt',onclick:()=>{if(!needName())return;if(joinCode.length!==4){errBanner='O código tem 4 letras.';render();return}joinRoom(joinCode)}},'Entrar')),
     (ses&&!ses.host)&&el('button',{class:'btn alt',onclick:()=>{if(needName())joinRoom(ses.code)}},'↩ Voltar para a sala '+ses.code),
@@ -608,19 +681,24 @@ function lobbyScreen(){
       portrait(ch,54),el('span',{class:'rn'},tb?tb.name:ch.n))}));
   const lineup=el('div',{class:'lineup'},S.players.map(p=>{const ch=CH_BY[p.char];
     return el('div',{class:'lu'+(p.connected?'':' off'),style:'--c:'+ch.shin},fig(p.char,96,'mini'),el('div',{class:'lun'},p.name+(p.id===me.id?' (você)':'')),el('div',{class:'small'},ch.n))}));
-  return el('div',{},el('h2',{style:'text-align:center'},'Sala de espera'),
-    el('div',{class:'small',style:'text-align:center'},'Código da sala'),el('div',{class:'code'},S.code),
-    el('button',{class:'btn alt',onclick:async()=>{try{if(navigator.share)await navigator.share({title:'Tamhāru',text:'Entra no jogo! Código '+S.code,url:link});else{await navigator.clipboard.writeText(link);msgBanner='Link copiado!';render();setTimeout(()=>{msgBanner='';render()},2000)}}catch(e){}}},'📤 Convidar amigos'),
+  const nb=Math.max(0,(S.total||0)-S.players.length);
+  return el('div',{},el('h2',{style:'text-align:center'},S.solo?'Jogar contra a IA':'Sala de espera'),
+    !S.solo&&el('div',{class:'small',style:'text-align:center'},'Código da sala'),!S.solo&&el('div',{class:'code'},S.code),
+    !S.solo&&el('button',{class:'btn alt',onclick:async()=>{try{if(navigator.share)await navigator.share({title:'Tamhāru',text:'Entra no jogo! Código '+S.code,url:link});else{await navigator.clipboard.writeText(link);msgBanner='Link copiado!';render();setTimeout(()=>{msgBanner='';render()},2000)}}catch(e){}}},'📤 Convidar amigos'),
     el('div',{class:'small',style:'margin-top:6px'},'Escolha seu personagem. O seu canto do tabuleiro usa a cor do Shin dele, e o poder vale 1 vez por partida.'),
     el('div',{class:'selgrid'},stage,roster),
     el('div',{class:'small',style:'margin-top:8px'},'Na sala ('+S.players.length+'/6)'),lineup,
     el('div',{class:'card'},el('div',{class:'small',style:'margin-bottom:6px'},'Casas especiais do tabuleiro'),
       el('div',{class:'legend'},Object.keys(SPECIAL).map(k=>el('div',{},SPECIAL[k].e+' '+SPECIAL[k].n)))),
     isHost?el('div',{},el('div',{class:'row'},el('button',{class:'btn '+(S.fast?'alt':''),onclick:()=>act({t:'fast',v:false})},'Normal'),el('button',{class:'btn '+(S.fast?'':'alt'),onclick:()=>act({t:'fast',v:true})},'⚡ Rápida')),el('div',{class:'small',style:'text-align:center'},S.fast?'Rápida: cada um já começa com 1 peão na saída':'Normal: precisa tirar 6 para tirar o primeiro peão')):el('div',{class:'small',style:'text-align:center'},S.fast?'Partida rápida (1 peão já na saída)':'Partida normal'),
+    el('div',{class:'card'},el('div',{class:'small',style:'margin-bottom:6px'},S.solo?'Quantos jogadores na partida? (a IA completa)':'Completar com IA até quantos jogadores?'),
+      isHost?el('div',{class:'scn'},(S.solo?[2,3,4,5,6]:[0,2,3,4,5,6]).map(v=>el('button',{class:'chip'+((S.total||0)===v?' on':''),onclick:()=>act({t:'total',v})},v?(v+' jogadores'):'Sem IA')))
+        :el('div',{style:'font-weight:700'},nb?'🤖 +'+nb+' IA ('+S.total+' no total)':'Sem IA')),
+    nb>0&&el('div',{class:'small',style:'text-align:center;margin:-4px 0 6px'},'🤖 Vão entrar '+nb+(nb===1?' jogador':' jogadores')+' de IA, cada um com um personagem sorteado.'),
     el('div',{class:'card'},el('div',{class:'small',style:'margin-bottom:6px'},'Cenário do tabuleiro'),
       isHost?el('div',{class:'scn'},[['random','🎲','Aleatório']].concat(THEME_KEYS.map(k=>[k,THEMES[k].e,THEMES[k].n])).map(([k,e,n])=>el('button',{class:'chip'+((S.themeSel||'random')===k?' on':''),onclick:()=>act({t:'theme',v:k})},e+' '+n)))
         :el('div',{style:'font-weight:700'},(S.themeSel&&THEMES[S.themeSel])?THEMES[S.themeSel].e+' '+THEMES[S.themeSel].n:'🎲 Aleatório (sorteado ao começar)')),
-    isHost?el('button',{class:'btn ok',disabled:S.players.length<2,onclick:()=>act({t:'start'})},S.players.length<2?'Precisa de 2+ jogadores':'▶ Começar o jogo'):el('div',{class:'banner'},'Aguardando o anfitrião começar…'))}
+    isHost?el('button',{class:'btn ok',disabled:Math.max(S.players.length,S.total||0)<2,onclick:()=>act({t:'start'})},Math.max(S.players.length,S.total||0)<2?'Precisa de 2+ jogadores (ou escolha IA)':'▶ Começar o jogo'):el('div',{class:'banner'},'Aguardando o anfitrião começar…'))}
 const PIPS={1:[5],2:[1,9],3:[1,5,9],4:[1,3,7,9],5:[1,3,5,7,9],6:[1,3,4,6,7,9]};
 const FACE_T={1:'',2:'rotateX(90deg)',3:'rotateY(90deg)',4:'rotateY(-90deg)',5:'rotateX(-90deg)',6:'rotateY(180deg)'};
 const SHOW={1:[0,0],6:[0,180],3:[0,-90],4:[0,90],2:[-90,0],5:[90,0]};/* [rx,ry] para trazer a face à frente */
