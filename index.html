@@ -479,7 +479,7 @@ function botStep(p){
     hostHandle(p.id,{t:'move',piece:bi},null);return}
   if(st==='swap'){
     let nc=null;const o=swapOpts().filter(id=>id!=='eco'&&id!==p.char);
-    if(p.powerUsed&&o.length)nc=o[Math.floor(Math.random()*o.length)];
+    if(p.powerUsed&&o.length&&Math.random()<.2)nc=o[Math.floor(Math.random()*o.length)];
     hostHandle(p.id,{t:'swap',char:nc},null)}
 }
 function botSchedule(){
@@ -539,6 +539,7 @@ function hostHandle(pid,m,conn){
   if(m.t==='swap'&&H.stage==='swap'&&H.swapFor===cur.id){
     const nc=m.char;if(nc&&nc!==cur.char){if(!swapOpts().includes(nc))return;cur.char=nc;cur.powerUsed=false;cur.ecoUsed=[];cur.last=0;
       log(nc==='eco'?'🌑 '+cur.name+' assumiu uma presença sem nome':'🔄 '+cur.name+' trocou para '+CH_BY[nc].n)}
+    else{cur.powerUsed=false;cur.ecoUsed=[];log('🔁 '+cur.name+' manteve '+(cur.char==='eco'?'a presença sem nome':CH_BY[cur.char].n)+' e recuperou o poder')}
     nextTurn(H.swapExtra);hostBroadcast();return}
   if(m.t==='pass'&&H.stage==='move'&&H.movable.length===0){nextTurn(false);hostBroadcast();return}
   if(m.t==='cancel'&&H.stage==='target'){H.ecoPick=null;H.stage='roll';H.targets=[];H.tkind=null;hostBroadcast();return}
@@ -1179,10 +1180,10 @@ function swapOverlay(meP){
   const roster=el('div',{class:'roster'},ids.map(id=>{const ch=CH_BY[id],same=id===meP.char;
     return el('button',{class:'ri'+(same?' sel':'')+(id==='eco'?' eco':''),style:'--c:'+ch.shin,onclick:()=>act({t:'swap',char:same?null:id})},portrait(ch,54),el('span',{class:'rn'},ch.n))}));
   return el('div',{class:'modal swapm'},el('div',{class:'mbox'},el('h2',{},'🏁 Um peão chegou ao centro!'),
-    el('div',{class:'small'},'Você pode trocar de personagem. O novo personagem vem com o poder dele ainda não usado, e a cor do seu canto muda.'),
+    el('div',{class:'small'},'Você pode trocar de personagem (o novo vem com o poder ainda não usado e a cor do seu canto muda) ou manter o mesmo e recuperar o seu poder para usar mais uma vez.'),
     opts.includes('eco')&&el('div',{class:'banner',style:'margin-top:8px'},'🌑 Uma presença sem nome despertou nas sombras…'),
     roster,
-    el('button',{class:'btn alt',onclick:()=>act({t:'swap',char:null})},'Manter '+curCh.n)))}
+    el('button',{class:'btn alt',onclick:()=>act({t:'swap',char:null})},'Manter '+curCh.n+' e recuperar o poder')))}
 function updatePlay(){
   if(!playRoot||!S||S.phase!=='play')return;
   const cur=S.players.find(p=>p.id===S.turn),meP=S.players.find(p=>p.id===me.id),mineTurn=S.turn===me.id;
