@@ -350,7 +350,7 @@ function doMove(i){
     else if(t==='guard'){log('🛡️ Guardião! '+p.name+' está numa casa protegida')}
   }
   if(H.sphere&&p.pieces[i]>=0&&p.pieces[i]<GOAL){const to=Math.min(p.pieces[i]+3,GOAL);log('🔵 A esfera azul empurra o peão de '+p.name+' 3 casas');p.pieces[i]=to;cap+=captureAt(p,to)}
-  if(cap){extra=true;log('⚔️ '+p.name+' capturou '+cap+(cap===1?' peão':' peões')+'! Joga de novo')}
+  if(cap){extra=true;H.hold=(H.hold||0)+1300;log('⚔️ '+p.name+' capturou '+cap+(cap===1?' peão':' peões')+'! Joga de novo')}
   if(p.pieces[i]===GOAL){extra=true;log('🏁 '+p.name+' levou um peão ao centro! Joga de novo')}
   if(p.char==='eco'&&p.pieces.every(s=>s===GOAL)){
     log('⏪ O tempo voltou! O Eco chegou ao fim e tudo recomeça do zero…');
@@ -671,7 +671,7 @@ function setLabel(g,ch){
   if(useImg)lab.append(sv('image',{href:AV[ch],x:-12,y:-12,width:24,height:24,'clip-path':'url(#clipP)',preserveAspectRatio:'xMidYMid slice'}));
   else lab.append(sv('text',{x:-1,y:4,'text-anchor':'middle','font-size':12,'font-weight':900,fill:'#fff',stroke:'#00000099','stroke-width':2,'paint-order':'stroke'},CH_BY[ch].n.slice(0,2)))}
 /* ===== Movimento com a habilidade de cada personagem ===== */
-let animMs=0;
+let animMs=0,capList=[];
 const MVST={vortex:{ms:210,m:'spin',fx:'🌀'},fire:{ms:170,m:'dash',fx:'🔥'},darkice:{ms:230,m:'slide',fx:'❄️'},ice:{ms:210,m:'slide',fx:'❄️'},leaves:{ms:240,m:'hop',fx:'🍃'},crystal:{ms:220,m:'blink',fx:'💎'},time:{ms:200,m:'blink',fx:'⏳'},ghost:{ms:230,m:'blink',fx:'👻'},spark:{ms:160,m:'dash',fx:'⚡'},thorns:{ms:250,m:'hop',fx:'🌿'},earth:{ms:290,m:'stomp',fx:'🪨'},smoke:{ms:230,m:'slide',fx:'💨'},wisp:{ms:230,m:'hop',fx:'✨'}};
 function puff(x,y,e,big){
   const top=boardSvg&&boardSvg.querySelector('#fxl');if(!top)return;
@@ -703,12 +703,13 @@ function place(g,o){
       prev=q;k++;
       if(k<n)g._to=setTimeout(hop,ms);else g._to=setTimeout(()=>{g._busy=false;const f=g._fin;g.style.transition='';g.style.transform='translate('+f.x+'px,'+f.y+'px)'},ms)};
     hop();return}
-  /* recuo / captura / reinício: desliza de volta */
+  if(o.step===-1&&old>=0){capList.push({g,o,old,fin});g._busy=true;return}
+  /* recuo / reinício: desliza de volta */
   animMs=Math.max(animMs,520);g._busy=true;set(fin,500,'ease-in-out');
   if(o.step===-1)puff(fin.x,fin.y,'💫',true);
   g._to=setTimeout(()=>{g._busy=false;g.style.transition=''},520)}
 function updatePieces(){
-  animMs=0;const myTurn=S.turn===me.id;
+  animMs=0;capList=[];const myTurn=S.turn===me.id;
   const groups={},list=[];
   for(const p of S.players)for(let i=0;i<NPIECES;i++){const step=p.pieces[i],pos=stepPos(p.seat,i,step);const o={p,i,pos,step};list.push(o);const k=Math.round(pos.x)+','+Math.round(pos.y);(groups[k]=groups[k]||[]).push(o)}
   for(const k in groups){const g=groups[k];g.forEach((o,n)=>{if(g.length===1||o.step===-1){o.dx=0;o.dy=0}else{const a=2*Math.PI*n/g.length+(g.length===2?0:-Math.PI/2),rr=g.length===2?15:17;o.dx=Math.cos(a)*rr;o.dy=Math.sin(a)*rr}})}
@@ -722,6 +723,15 @@ function updatePieces(){
   }
   const top=boardSvg.querySelector('#pieces');
   [...top.children].forEach(c=>{if(c.classList.contains('mv'))top.append(c)});
+  if(capList.length){
+    const atk=S.players.find(x=>x.id===S.turn),st=MVST[FXMAP[atk&&atk.char]||'wisp']||MVST.wisp,t0=animMs;
+    animMs=t0+1300;
+    capList.forEach(c=>{const op=stepPos(c.o.p.seat,c.o.i,c.old);clearTimeout(c.g._to);
+      setTimeout(()=>{puff(op.x,op.y,'⚔️',true);puff(op.x-10,op.y-6,st.fx,true);puff(op.x+10,op.y+4,st.fx);
+        try{c.g.animate([{translate:'0 0',filter:'brightness(1)'},{translate:'-7px 0',filter:'brightness(3)'},{translate:'7px 0',filter:'brightness(3)'},{translate:'-6px 0',filter:'brightness(1.6)'},{translate:'5px 0',filter:'brightness(1.6)'},{translate:'0 0',filter:'brightness(1)'}],{duration:520})}catch(e){}
+        const bd=boardSvg&&boardSvg.parentElement;if(bd&&bd.animate)try{bd.animate([{translate:'0 0'},{translate:'6px -4px'},{translate:'-5px 4px'},{translate:'3px -2px'},{translate:'0 0'}],{duration:360})}catch(e){}},t0+80);
+      setTimeout(()=>{c.g.style.transition='transform 600ms cubic-bezier(.5,0,.4,1)';c.g.style.transform='translate('+c.fin.x+'px,'+c.fin.y+'px)';puff(c.fin.x,c.fin.y,'💫',true)},t0+640);
+      c.g._to=setTimeout(()=>{c.g._busy=false;c.g.style.transition=''},t0+1300)})}
   if(STAND){clearTimeout(reT);reT=setTimeout(sortPieces,Math.max(560,animMs+150))}}
 
 /* ================= Telas ================= */
