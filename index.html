@@ -338,12 +338,11 @@ function captureAt(p,step){
   return n}
 function nextTurn(extra){
   const cur=H.players[H.turn];
-  if(!extra&&cur&&cur.freeze&&cur.connected){cur.freeze=false;extra=true;log('⏸️ O tempo segue parado: '+cur.name+' joga de novo')}
+  if(!extra&&cur&&cur.freeze){cur.freeze=false;extra=true;log('⏸️ O tempo segue parado: '+cur.name+' joga de novo')}
   if(!extra&&cur&&cur.fz)cur.fz=cur.fz.map(x=>Math.max(0,x-1));
-  if(!(extra&&cur&&cur.connected)){
+  if(!(extra&&cur)){
     let guard=0;
     do{H.turn=(H.turn+1)%H.players.length;const p=H.players[H.turn];guard++;
-      if(!p.connected)continue;
       if(p.skip){p.skip=false;log('⏳ '+p.name+' perde a vez');continue}
       p.shield=false;break}while(guard<30);
   }
@@ -380,11 +379,11 @@ function usePower(p,id){
   switch(pw.k){
     case'launch':{const i=p.pieces.indexOf(-1);if(i<0){log('Nenhum peão na base para usar o poder');hostBroadcast();return}
       p.pieces[i]=0;use();log('✨ '+p.name+' usou '+pw.n+': peão na saída');hostBroadcast();return}
-    case'snare':{const n=H.players.length;let q=null;for(let k=1;k<n;k++){const c=H.players[(H.turn+k)%n];if(c.connected&&c!==p){q=c;break}}
+    case'snare':{const n=H.players.length;let q=null;for(let k=1;k<n;k++){const c=H.players[(H.turn+k)%n];if(c!==p){q=c;break}}
       if(!q)return;q.snare=true;use();log('⛓️ '+p.name+' usou '+pw.n+': '+q.name+' ficará preso na próxima jogada');hostBroadcast();return}
     case'freeze':{use();p.freeze=true;log('⏸️ '+p.name+' parou o tempo: só ele se move por uma jogada');hostBroadcast();return}
     case'shield':{p.shield=true;use();log('🛡️ '+p.name+' usou '+pw.n+': peões protegidos');hostBroadcast();return}
-    case'skip':{const t=H.players.filter(q=>q!==p&&q.connected).map(q=>({pid:q.id}));if(!t.length)return;
+    case'skip':{const t=H.players.filter(q=>q!==p).map(q=>({pid:q.id}));if(!t.length)return;
       H.ecoPick=pw;H.ecoId=ecoId;H.stage='target';H.tkind='player';H.targets=t;hostBroadcast();return}
     case'swap':{const b=swapBest(p);if(!b){log('Nenhum rival à frente para trocar de lugar');hostBroadcast();return}
       const q=b.q,ca=cellOf(p.seat,p.pieces[b.i]);p.pieces[b.i]=b.e;q.pieces[b.k]=(ca-NSIDE*q.seat+NT*2)%NT;use();log('⚡ '+p.name+' usou '+pw.n+': trocou de lugar com um peão de '+q.name);hostBroadcast();return}
@@ -449,7 +448,7 @@ function botScore(p,i){
 function botPre(p){
   const pw=CH_BY[p.char].pw,k=pw.k;if(p.powerUsed||POWERS[k].when!=='pre')return false;
   const base=p.pieces.filter(x=>x===-1).length,on=p.pieces.filter(x=>x>=0&&x<GOAL).length,r=Math.random();
-  const rivals=H.players.some(q=>q!==p&&q.connected);
+  const rivals=H.players.some(q=>q!==p);
   if(k==='launch'&&base>0&&(on===0||r<.4)){usePower(p);return true}
   if(k==='shield'&&on>0&&anyThreat(p)){usePower(p);return true}
   if(k==='skip'&&rivals&&r<.5){usePower(p);return true}
@@ -485,10 +484,14 @@ function botStep(p){
 function botSchedule(){
   if(!H||H.phase!=='play'||H.stage==='wait')return;
   const a=H.stage==='swap'?H.players.find(q=>q.id===H.swapFor):H.players[H.turn];
-  if(!a||!a.bot||botSq===H.seq)return;
+  const away=a&&!a.bot&&!a.connected;
+  if(!a||!(a.bot||away)||botSq===H.seq)return;
+  const wait=away?Math.max(0,8000-(Date.now()-(a.offAt||0))):0;
   botSq=H.seq;const sq=H.seq;
   setTimeout(()=>{if(!H||H.seq!==sq||H.phase!=='play')return;
-    try{botStep(a)}catch(e){console.error(e);log('IA travou; vez pulada');nextTurn(false);hostBroadcast()}},(H.stage==='roll'?1100:1250)+(H.hold||0));H.hold=0}
+    if(away&&a.connected){botSq=-1;return}
+    if(away&&!a._al){a._al=true;log('🤖 '+a.name+' está offline; o jogo joga por ele até voltar')}
+    try{botStep(a)}catch(e){console.error(e);log('IA travou; vez pulada');nextTurn(false);hostBroadcast()}},wait+(H.stage==='roll'?1100:1250)+(H.hold||0));H.hold=0}
 function startSolo(){
   if(peer){try{peer.destroy()}catch(e){}}peer=null;conns={};hostConn=null;wantConn=false;errBanner='';msgBanner='';
   code='SOLO';isHost=true;H=newH();H.solo=true;H.total=4;
@@ -499,7 +502,7 @@ function hostHandle(pid,m,conn){
   const pl=H.players.find(p=>p.id===pid);
   if(m.t==='join'){
     const name=String(m.name||'').trim().slice(0,14)||'Jogador';
-    if(pl){pl.name=name;pl.connected=true}
+    if(pl){pl.name=name;if(!pl.connected&&H.phase==='play')log('📶 '+name+' voltou ao jogo');pl.connected=true;pl.offAt=0;pl._al=false}
     else{
       if(H.phase!=='lobby'){try{conn.send({t:'err',m:'O jogo já começou. Peça ao anfitrião para aguardar você antes de iniciar.'})}catch(e){}return}
       if(H.players.length>=6){try{conn.send({t:'err',m:'Sala cheia (máximo 6).'})}catch(e){}return}
@@ -576,8 +579,8 @@ function setupHostPeer(c,resume){
       cn.on('data',d=>{if(d&&d.t==='join'&&d.pid)hostHandle(String(d.pid),d,cn);else if(cn._pid)hostHandle(cn._pid,d,cn)});
       cn.on('close',()=>{const pid=cn._pid;
         if(pid&&conns[pid]===cn){delete conns[pid];const p=H&&H.players.find(x=>x.id===pid);
-          if(p){p.connected=false;
-            if(H.phase==='play'&&H.players[H.turn]===p&&H.stage!=='wait'){log('📵 '+p.name+' caiu; vez passada');nextTurn(false)}
+          if(p){p.connected=false;p.offAt=Date.now();p._al=false;
+            if(H.phase==='play')log('📵 '+p.name+' caiu; se não voltar em 8 s o jogo joga por ele');
             hostBroadcast()}}});
     });
     peer.on('error',e=>{
